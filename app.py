@@ -1,15 +1,14 @@
-"""KSEF 2027 | 네 가지 다중 팔레트 적재 방법 비교
+"""KSEF 2027 | 팔레트 적재 방법 비교 프로그램
 
-계산 근거: KSEF2027_pallet_최종.ipynb의
-① 높은 상자 우선, ② 낮은 상자 우선, ③ 높이 조합 우선,
-④ 정수계획법(MILP)을 같은 상자 개수와 높이 제한으로 비교한다.
+논문 「Python 기반 물류 적재 패턴 추천 프로그램 개발」의 네 가지 적재 방법
+① 높은 상자 우선, ② 낮은 상자 우선, ③ 높이 조합 우선, ④ 최적 조합(정수계획법)을
+같은 상자 개수와 쌓는 높이로 계산해 스택 수, 팔레트 수, 트럭 수를 비교한다.
 
 설치: python -m pip install "streamlit>=1.50,<2" "scipy>=1.11,<2" "plotly>=6,<7" "numpy>=1.26,<3"
 실행: python -m streamlit run app.py
 
-주의: 팔레트 1개에 독립적인 스택 4개, 쌓는 높이 2,330 mm를
-기준으로 계산한다. 트럭 1대당 팔레트 18개는 도식용 가정이다.
-실차의 적재 하중·안정성·결속·여유 치수는 검증되지 않았다.
+계산 조건(논문 표 1): 팔레트 1개에 스택 4개, 쌓는 높이 2,330 mm(짐칸 높이 2,480 mm - 팔레트 높이 150 mm),
+트럭 1대에 팔레트 18개. 상자와 팔레트의 허용 하중, 적재중량, 화물 고정은 계산에 넣지 않았다.
 """
 
 from functools import lru_cache
@@ -27,6 +26,8 @@ BOX_AREA = 600 * 400
 PALLET_W, PALLET_D, PALLET_H = (1100, 1100, 150)
 TRUCK_H = 2480
 DEFAULT_HEIGHT = TRUCK_H - PALLET_H
+# 처음 화면의 물량(220형, 320형, 420형). 논문 3장 실험의 36번 물량이다.
+INITIAL_CARGO = (252, 109, 180)
 SLOTS = 4
 PALLETS_PER_TRUCK = 18
 LAYOUT = ((50, 50, 600, 400), (650, 50, 400, 600),
@@ -62,7 +63,7 @@ def total_height(counts):
 
 @lru_cache(maxsize=16)
 def all_patterns(height):
-    """노트북과 동일한, 한 스택에서 가능한 비어 있지 않은 모든 조합."""
+    """쌓는 높이를 넘지 않는, 한 스택에서 가능한 비어 있지 않은 모든 조합(논문 3.1절)."""
     return tuple((a, b, c)
                  for a in range(height // 220 + 1)
                  for b in range(height // 320 + 1)
@@ -72,64 +73,45 @@ def all_patterns(height):
 
 @lru_cache(maxsize=16)
 def ordered_patterns(height):
-    """노트북과 같은 순서: 높이 → 상자 개수 → 420형 개수.
+    """높이가 높은 순, 같으면 상자 수가 많은 순, 그다음은 420형이 적은 순.
 
+    마지막 기준(420형이 적은 쪽)은 논문 3.2절에서 두 기준을 비교해 정했다.
     세 값이 모두 같으면 같은 조합이므로 순서가 하나로 정해진다.
     """
     return tuple(sorted(all_patterns(height),
-                        key=lambda p: (total_height(p), sum(p), p[2]),
+                        key=lambda p: (total_height(p), sum(p), -p[2]),
                         reverse=True))
 
 
 def first_fit(cargo, height, descending=True):
-    """노트북의 첫 적합 스택 규칙. 상자를 하나씩 들어갈 수 있는 첫 번째 스택에 놓는다.
+    """높은 상자 우선(descending=True), 낮은 상자 우선(False). 논문 알고리즘 1, 2.
 
-    계산량을 줄이기 위해 첫 적합 스택의 위치를 세그먼트 트리로 찾되,
-    후보가 선택되는 순서는 노트북의 선형 탐색과 정확히 동일하다.
+    상자를 한 줄로 세운 순서대로, 높이를 넘지 않고 들어갈 수 있는 첫 번째 스택에 쌓고,
+    들어갈 스택이 없으면 새 스택을 만든다.
     """
     cargo, height = validate(cargo, height)
-    total_boxes = sum(cargo)
-    if total_boxes == 0:
-        return []
-    capacity = 1 << (total_boxes - 1).bit_length()
-    tree = [height + 1] * (2 * capacity)
-    filled = []
-    stacks = []
-
-    def put(j, used):
-        k = capacity + j
-        tree[k] = used
-        k //= 2
-        while k:
-            tree[k] = min(tree[2*k], tree[2*k+1])
-            k //= 2
-
+    stacks, filled = [], []          # 스택별 (220형, 320형, 420형) 개수와 쌓은 높이
     order = (2, 1, 0) if descending else (0, 1, 2)
     for index in order:
         h = BOX_HEIGHTS[index]
         if h > height and cargo[index]:
             raise ValueError(f'{h}형 상자가 입력 높이 제한 {height:,} mm를 초과합니다.')
         for _ in range(cargo[index]):
-            target = height - h
-            if tree[1] > target:
-                p = [0, 0, 0]
-                p[index] = 1
-                stacks.append(p)
+            for j in range(len(stacks)):             # 앞에서부터 들어갈 수 있는 첫 스택을 찾는다
+                if filled[j] + h <= height:
+                    stacks[j][index] += 1
+                    filled[j] += h
+                    break
+            else:                                    # 들어갈 스택이 없으면 새 스택
+                new = [0, 0, 0]
+                new[index] = 1
+                stacks.append(new)
                 filled.append(h)
-                put(len(filled) - 1, h)
-            else:
-                j = 1
-                while j < capacity:
-                    j = j*2 if tree[j*2] <= target else j*2+1
-                j -= capacity
-                stacks[j][index] += 1
-                filled[j] += h
-                put(j, filled[j])
     return [tuple(p) for p in stacks]
 
 
 def height_combo_first(cargo, height):
-    """각 스택의 높이를 최대화하며 잔여 물량에 반복하는 탐욕 규칙."""
+    """높이 조합 우선. 남은 상자로 만들 수 있는 가장 높은 조합으로 스택을 하나씩 만든다(논문 알고리즘 3)."""
     cargo, height = validate(cargo, height)
     remaining = list(cargo)
     patterns = ordered_patterns(height)
@@ -146,14 +128,14 @@ def height_combo_first(cargo, height):
 
 
 def make_pallets(stacks):
-    """노트북과 동일하게 스택을 높이순 정렬한 후 팔레트당 스택 네 개씩 묶는다."""
+    """스택을 높이 순으로 정렬한 뒤 팔레트당 스택 네 개씩 묶는다."""
     stacks = sorted(stacks, key=lambda p: (total_height(p), p), reverse=True)
     return [tuple(stacks[i:i+SLOTS]) + ((0, 0, 0),) * (SLOTS - len(stacks[i:i+SLOTS]))
             for i in range(0, len(stacks), SLOTS)]
 
 
 def solve_milp(cargo, height, time_limit=15):
-    """노트북과 동일한 스택 수 최소화 정수계획법.
+    """최적 조합. 스택 수를 최소화하는 정수계획법(논문 알고리즘 4).
 
     하나의 최적화 결과가 실제 정수해, 전량 적재, 각 스택 높이 제한을
     만족하는지 확인하고, status==0인 경우만 최적성 '확인'으로 표시.
@@ -236,6 +218,12 @@ def calculate(cargo, height):
         if any(metric and metric['pallet_count'] < optimum for metric in metrics.values()):
             raise RuntimeError('검증 오류: 최적 조합보다 적은 팔레트 수를 발견했습니다.')
     return metrics, milp_result
+
+
+def plus_text(stat, base, key):
+    """최적 조합(base)보다 더 쓴 개수를 숫자 옆에 빨간 글씨로 표시한다. 같으면 빈 문자열."""
+    extra = stat[key] - base[key]
+    return f'<em class="plus">+{extra}</em>' if extra > 0 else ''
 
 
 def pattern_to_stack(pattern):
@@ -361,7 +349,7 @@ def whole_load_figure(pallets, height, *, first_pallet_no=1, chart_height=475, z
         # 적재물이 가려지지 않도록 날개 면은 생략하고 외곽선만 표시한다.
         wing_line(points + [points[0]])
 
-    # 도식용 적재함: 10,020×2,400 mm에 1,100 mm 팔레트를 2줄×9개 배치.
+    # 그림용 적재함: 10,020×2,400 mm에 1,100 mm 팔레트를 2줄×9개 배치.
     # 무게와 작업 여유를 계산한 운송 계획은 아니며, 기존 팔레트 결과를 시각화한다.
     # 한 Figure에는 트럭 1대만 넣는다. 차량 간 거리 때문에 축소되는 현상 방지.
     truck_count = 1
@@ -461,13 +449,15 @@ def whole_load_figure(pallets, height, *, first_pallet_no=1, chart_height=475, z
     eye = dict(x=0.92 / zoom, y=-1.50 / zoom, z=1.06 / zoom)
     spans = [xr[1]-xr[0], yr[1]-yr[0], zr[1]-zr[0]]
     scale = 1.9/max(spans)
+    # 정사영 카메라에서는 카메라 거리로 크기가 바뀌지 않으므로, 확대(zoom>1)는 장면 크기로 반영한다.
+    grow = max(zoom, 1.0)
     axis = dict(visible=False)
     fig.update_layout(
         height=chart_height, margin=dict(l=0,r=0,t=0,b=0), showlegend=False,
         paper_bgcolor='rgba(0,0,0,0)', uirevision=f'wing-v6-{first_pallet_no}-{height}',
         scene=dict(
             xaxis=dict(**axis,range=xr), yaxis=dict(**axis,range=yr), zaxis=dict(**axis,range=zr),
-            aspectmode='manual', aspectratio=dict(zip(('x','y','z'),[s*scale for s in spans])),
+            aspectmode='manual', aspectratio=dict(zip(('x','y','z'),[s*scale*grow for s in spans])),
             camera=dict(eye=eye, projection=dict(type='orthographic')),
         ),
     )
@@ -517,6 +507,7 @@ div[class*="st-key-method_option_"] button[kind="primary"] p {color:#FFFFFF!impo
     font-variant-numeric:tabular-nums;}
 .method-metrics > span {white-space:nowrap;flex:0 0 auto;}
 .method-metrics strong {font-size:12px;color:#2B3830;margin-left:2px;font-weight:750;}
+.method-metrics .plus {color:#D32F2F;font-style:normal;font-weight:800;font-size:11px;margin-left:2px;}
 .method-metrics .last-volume {font-size:10px;color:#667169;}
 .method-metrics .last-volume strong {font-size:11px;font-weight:650;margin-left:2px;}
 @media(max-width:1100px) {
@@ -574,6 +565,9 @@ div[class*="st-key-fixed_trucks_row_5"] [data-testid="stHorizontalBlock"] > [dat
     margin-left:-12px!important;
 }
 div[class*="st-key-last_truck_row"] [data-testid="stVerticalBlock"] {gap:0!important;}
+/* 트럭이 여러 대일 때 위아래 여백을 줄여 한 화면에 들어오게 한다. */
+div[class*="st-key-fixed_trucks_row"] {margin-top:-26px;}
+div[class*="st-key-last_truck_row"] {margin-top:-34px;}
 /* 트럭 번호는 그림 아래에 배치한다. 번호만 녹색으로 강조해 복잡한 장식을 피한다. */
 .truck-label,.truck-last-label {
     display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;
@@ -646,7 +640,7 @@ def main():
                 with st.container(key=f'input_card_{h}'):
                     quantities.append(st.number_input(
                         f'{h}형 · 개수', min_value=0, max_value=10000,
-                        value=100, step=1, key=f'qty_{h}',
+                        value=INITIAL_CARGO[i], step=1, key=f'qty_{h}',
                     ))
         cargo = tuple(quantities)
         with fields[3]:
@@ -724,12 +718,16 @@ def main():
                 if stat is None:
                     st.caption('계산 가능한 적재 배치가 없습니다.')
                 else:
-                    # 주요 지표 옆에 마지막 팔레트의 적재 부피를 작게 표시한다.
+                    # 최적 조합보다 더 쓴 개수는 숫자 옆에 빨간 +N으로 표시한다.
+                    show = proof and name != METHODS[3]
+                    def extra(key):
+                        return plus_text(stat, optimal, key) if show else ''
                     st.html('<div class="method-metrics">'
-                            f'<span>팔레트<strong>{stat["pallet_count"]:,}개</strong></span>'
-                            f'<span>스택<strong>{stat["stack_count"]:,}개</strong></span>'
-                            f'<span class="last-volume">마지막 팔레트<strong>{stat["last_volume_l"]:,.0f} L</strong></span>'
+                            f'<span>팔레트<strong>{stat["pallet_count"]:,}개</strong>{extra("pallet_count")}</span>'
+                            f'<span>스택<strong>{stat["stack_count"]:,}개</strong>{extra("stack_count")}</span>'
+                            f'<span>트럭<strong>{stat["truck_count"]:,}대</strong>{extra("truck_count")}</span>'
                             '</div>')
+
     with picture:
         # 꽉 찬 트럭은 최대 다섯 대까지 같은 줄에 일정 간격으로 배치한다.
         # 마지막 트럭은 별도의 아래 행에 표시하고, 이 트럭만 회전·확대할 수 있다.
@@ -779,7 +777,7 @@ def main():
             # 다섯 대까지 한 행에 나란히 보이도록 차량 수별 화면 배율을 조정한다.
             # 마지막 차량은 이 행에 넣지 않는다.
             fixed_count = len(fixed_trucks)
-            sizes = {1: (190, 0.65), 2: (177, 0.60), 3: (165, 0.58),
+            sizes = {1: (175, 0.65), 2: (177, 0.60), 3: (165, 0.58),
                      4: (156, 0.56), 5: (150, 0.50)}
             full_height, full_zoom = sizes[fixed_count]
             with st.container(key=f'fixed_trucks_row_{fixed_count}'):
@@ -802,9 +800,9 @@ def main():
             _, center, _ = st.columns([0.07, 1, 0.07], gap='small')
             with center:
                 draw_truck(last_truck,
-                           chart_height=425 if total_trucks == 1 else 305,
+                           chart_height=470 if total_trucks == 1 else 310,
                            last=True,
-                           zoom=0.89 if total_trucks == 1 else 0.84)
+                           zoom=1.4 if total_trucks == 1 else 1.15)
 
         if omitted_trucks:
             st.caption(f'화면에는 처음 5대와 마지막 트럭을 표시합니다. '
