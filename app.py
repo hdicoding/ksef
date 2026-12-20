@@ -26,7 +26,7 @@ BOX_AREA = 600 * 400
 PALLET_W, PALLET_D, PALLET_H = (1100, 1100, 150)
 TRUCK_H = 2480
 DEFAULT_HEIGHT = TRUCK_H - PALLET_H
-# 처음 화면의 물량(220형, 320형, 420형). 논문 3장 실험의 36번 물량이다.
+# 처음 화면의 물량(220형, 320형, 420형). 논문 2.3절 실험 물량 중 물량 36이다(4.2절, 그림 6).
 INITIAL_CARGO = (252, 109, 180)
 SLOTS = 4
 PALLETS_PER_TRUCK = 18
@@ -34,12 +34,12 @@ LAYOUT = ((50, 50, 600, 400), (650, 50, 400, 600),
           (450, 650, 600, 400), (50, 450, 400, 600))
 # 3D 적재 구분용 색상: 인식은 유지하면서 채도를 낮춘 톤.
 COLORS = {220: '#728E82', 320: '#BBA17B', 420: '#7A8EA6'}
-METHODS = ('높은 상자 우선', '낮은 상자 우선', '높이 조합 우선', '최적 조합(MILP)')
+METHODS = ('높은 상자 우선', '낮은 상자 우선', '높이 조합 우선', '최적 조합')
 METHOD_DESCRIPTIONS = {
     '높은 상자 우선': '높은 상자부터 들어갈 수 있는 첫 스택에 쌓기',
     '낮은 상자 우선': '낮은 상자부터 들어갈 수 있는 첫 스택에 쌓기',
     '높이 조합 우선': '남은 상자로 스택을 하나씩 가장 높게 쌓기',
-    '최적 조합(MILP)': '모든 상자를 가장 적은 스택에 쌓기',
+    '최적 조합': '모든 상자를 가장 적은 스택에 쌓기',
 }
 
 
@@ -63,7 +63,7 @@ def total_height(counts):
 
 @lru_cache(maxsize=16)
 def all_patterns(height):
-    """쌓는 높이를 넘지 않는, 한 스택에서 가능한 비어 있지 않은 모든 조합(논문 3.1절)."""
+    """쌓는 높이를 넘지 않는, 한 스택에서 가능한 비어 있지 않은 모든 조합(논문 2.2절)."""
     return tuple((a, b, c)
                  for a in range(height // 220 + 1)
                  for b in range(height // 320 + 1)
@@ -75,7 +75,8 @@ def all_patterns(height):
 def ordered_patterns(height):
     """높이가 높은 순, 같으면 상자 수가 많은 순, 그다음은 420형이 적은 순.
 
-    마지막 기준(420형이 적은 쪽)은 논문 3.2절에서 두 기준을 비교해 정했다.
+    마지막 기준(420형이 적은 쪽)은 논문 3.3절에서 두 순서를 비교해 정했다.
+    주 실험에서 420형이 적은 조합을 먼저 고를 때 트럭을 더 적게 쓴 물량이 더 많았다.
     세 값이 모두 같으면 같은 조합이므로 순서가 하나로 정해진다.
     """
     return tuple(sorted(all_patterns(height),
@@ -84,7 +85,7 @@ def ordered_patterns(height):
 
 
 def first_fit(cargo, height, descending=True):
-    """높은 상자 우선(descending=True), 낮은 상자 우선(False). 논문 알고리즘 1, 2.
+    """높은 상자 우선(descending=True), 낮은 상자 우선(False). 논문 표 2.
 
     상자를 한 줄로 세운 순서대로, 높이를 넘지 않고 들어갈 수 있는 첫 번째 스택에 쌓고,
     들어갈 스택이 없으면 새 스택을 만든다.
@@ -111,7 +112,7 @@ def first_fit(cargo, height, descending=True):
 
 
 def height_combo_first(cargo, height):
-    """높이 조합 우선. 남은 상자로 만들 수 있는 가장 높은 조합으로 스택을 하나씩 만든다(논문 알고리즘 3)."""
+    """높이 조합 우선. 남은 상자로 만들 수 있는 가장 높은 조합으로 스택을 하나씩 만든다(논문 표 2)."""
     cargo, height = validate(cargo, height)
     remaining = list(cargo)
     patterns = ordered_patterns(height)
@@ -135,7 +136,7 @@ def make_pallets(stacks):
 
 
 def solve_milp(cargo, height, time_limit=15):
-    """최적 조합. 스택 수를 최소화하는 정수계획법(논문 알고리즘 4).
+    """최적 조합. 스택 수를 최소화하는 정수계획법(논문 표 2, 2.2절).
 
     하나의 최적화 결과가 실제 정수해, 전량 적재, 각 스택 높이 제한을
     만족하는지 확인하고, status==0인 경우만 최적성 '확인'으로 표시.
@@ -199,22 +200,26 @@ def pallet_stats(cargo, height, stacks):
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
-def calculate(cargo, height):
-    """네 방법을 같은 입력으로 계산한다. 증명 실패를 최적값으로 취급하지 않는다."""
+def calculate(cargo, height, methods):
+    """네 방법을 같은 입력으로 계산한다. 증명 실패를 최적값으로 취급하지 않는다.
+
+    methods(방법 이름)도 인자로 받아 저장된 계산 결과(캐시)를 구분한다.
+    방법 이름을 바꾼 뒤에도 예전 이름으로 저장된 결과를 쓰지 않게 하기 위해서다.
+    """
     cargo, height = validate(cargo, height)
     too_high = [h for h, n in zip(BOX_HEIGHTS, cargo) if n and h > height]
     if too_high:
         raise ValueError(f'{", ".join(map(str, too_high))}형 상자가 쌓는 높이를 초과합니다.')
     plans = {
-        METHODS[0]: first_fit(cargo, height, True),
-        METHODS[1]: first_fit(cargo, height, False),
-        METHODS[2]: height_combo_first(cargo, height),
+        methods[0]: first_fit(cargo, height, True),
+        methods[1]: first_fit(cargo, height, False),
+        methods[2]: height_combo_first(cargo, height),
     }
     milp_result = solve_milp(cargo, height)
-    plans[METHODS[3]] = milp_result['stacks']
+    plans[methods[3]] = milp_result['stacks']
     metrics = {name: pallet_stats(cargo, height, stacks) for name, stacks in plans.items()}
-    if milp_result['proved'] and metrics[METHODS[3]] is not None:
-        optimum = metrics[METHODS[3]]['pallet_count']
+    if milp_result['proved'] and metrics[methods[3]] is not None:
+        optimum = metrics[methods[3]]['pallet_count']
         if any(metric and metric['pallet_count'] < optimum for metric in metrics.values()):
             raise RuntimeError('검증 오류: 최적 조합보다 적은 팔레트 수를 발견했습니다.')
     return metrics, milp_result
@@ -660,7 +665,7 @@ def main():
         return
     try:
         with st.spinner('네 가지 방법의 배치를 계산하는 중…'):
-            metrics, milp_info = calculate(cargo, height)
+            metrics, milp_info = calculate(cargo, height, METHODS)
     except (ValueError, RuntimeError) as exc:
         st.error(str(exc))
         return
@@ -708,8 +713,7 @@ def main():
         for index, name in enumerate(METHODS):
             stat = metrics[name]
             with st.container(border=True, key=f'method_option_{index}'):
-                # 화면은 간결한 명칭을 사용하고 실제 내부 계산은 MILP를 유지한다.
-                display_name = '최적 조합' if name == METHODS[3] else name
+                display_name = name
                 st.button(display_name, key=f'method_pick_{index}',
                           type='primary' if method == name else 'secondary',
                           disabled=stat is None, width='stretch',
