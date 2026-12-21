@@ -35,7 +35,9 @@
 
 ## 연구 노트북
 
-`research_notebook.ipynb`는 GitHub에서 바로 열어 코드와 실행 결과를 볼 수 있다. 다시 계산하려면 파일을 내려받아 Google Colab이나 Jupyter에서 열고 모든 코드를 실행한다.
+`research_notebook.ipynb`는 GitHub에서 바로 열어 코드와 실행 결과를 볼 수 있다. 다시 계산하려면 아래 주소로 Google Colab에서 열고 모든 코드를 실행한다.
+
+[Colab에서 연구 노트북 열기](https://colab.research.google.com/github/hdicoding/ksef/blob/main/research_notebook.ipynb)
 
 - 실험 물량 100가지는 무작위 시작값 2027로 만들기 때문에, 다시 실행해도 같은 물량이 나온다. 검증 A, B는 시작값 2028, 2029를 쓴다.
 - 계산 시간(표 8)은 실행하는 컴퓨터에 따라 조금 달라진다.
